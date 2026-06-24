@@ -15,12 +15,15 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useAuthStore } from "../store/authStore";
 import { performSync } from "../services/syncService";
 import { STORAGE_KEYS } from "../services/apiService";
+import { localCache } from "../services/localCache";
 import { COLORS, SPACING, RADIUS, FONT } from "../theme";
 import { SyncButton } from "../components/sync-button";
 import dayjs from "dayjs";
 
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
 export default function SettingsScreen() {
-  const { user, loading, error, login, register, logout, clearError, loadSession } =
+  const { user, loading, error, login, register, requestPasswordReset, logout, clearError, loadSession } =
     useAuthStore();
 
   const [mode, setMode] = useState<"login" | "register">("login");
@@ -29,6 +32,8 @@ export default function SettingsScreen() {
   const [name, setName] = useState("");
   const [lastSync, setLastSync] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
+  const [resettingPassword, setResettingPassword] = useState(false);
+  const [passwordResetMessage, setPasswordResetMessage] = useState<string | null>(null);
   const [autoSync, setAutoSync] = useState(true);
 
   useEffect(() => {
@@ -38,6 +43,7 @@ export default function SettingsScreen() {
 
   const handleAuth = async () => {
     clearError();
+    setPasswordResetMessage(null);
     let success: boolean;
     if (mode === "register") {
       success = await register(email, password, name);
@@ -47,6 +53,38 @@ export default function SettingsScreen() {
     if (success) {
       await performSync();
       AsyncStorage.getItem(STORAGE_KEYS.LAST_SYNC).then(setLastSync);
+    }
+  };
+
+  const handlePasswordReset = async () => {
+    clearError();
+    setPasswordResetMessage(null);
+    const normalizedEmail = email.trim().toLowerCase();
+    if (!EMAIL_PATTERN.test(normalizedEmail)) {
+      Alert.alert("Enter Your Email", "Type your account email first, then tap Forgot password.");
+      setPasswordResetMessage("Type your account email first, then tap Forgot password.");
+      return;
+    }
+
+    setResettingPassword(true);
+    try {
+      const success = await requestPasswordReset(normalizedEmail);
+      if (success) {
+        setPasswordResetMessage("If an account exists for that email, a reset link has been sent.");
+        Alert.alert(
+          "Check Your Email",
+          "If an account exists for that email, you'll receive a password reset link shortly."
+        );
+      } else {
+        const latestError = useAuthStore.getState().error;
+        const message =
+          latestError ??
+          "The password reset service is not ready yet. Please try again later.";
+        setPasswordResetMessage(message);
+        Alert.alert("Reset Link Not Sent", message);
+      }
+    } finally {
+      setResettingPassword(false);
     }
   };
 
@@ -120,8 +158,28 @@ export default function SettingsScreen() {
           placeholderTextColor={COLORS.textMuted}
           value={password}
           onChangeText={setPassword}
+          autoComplete="current-password"
           secureTextEntry
         />
+
+        {mode === "login" && (
+          <TouchableOpacity
+            accessibilityLabel="Reset forgotten password"
+            accessibilityRole="button"
+            disabled={loading || resettingPassword}
+            hitSlop={{ top: 10, right: 10, bottom: 10, left: 10 }}
+            onPress={handlePasswordReset}
+            style={s.forgotPasswordBtn}
+          >
+            <Text style={s.forgotPasswordText}>
+              {resettingPassword ? "Sending..." : "Forgot password?"}
+            </Text>
+          </TouchableOpacity>
+        )}
+
+        {passwordResetMessage && (
+          <Text style={s.resetMessage}>{passwordResetMessage}</Text>
+        )}
 
         {error && <Text style={s.errorText}>{error}</Text>}
 
@@ -209,6 +267,7 @@ export default function SettingsScreen() {
                       STORAGE_KEYS.TODOS,
                       STORAGE_KEYS.LAST_SYNC,
                     ]);
+                    await localCache.clearContent();
                     await performSync(); // re-pull from server
                   },
                 },
@@ -271,6 +330,24 @@ const s = StyleSheet.create({
     marginBottom: SPACING.sm,
   },
   errorText: { color: COLORS.danger, fontSize: FONT.sm, marginBottom: SPACING.sm, textAlign: "center" },
+  forgotPasswordBtn: {
+    alignSelf: "flex-end",
+    marginBottom: SPACING.sm,
+    paddingHorizontal: SPACING.xs,
+    paddingVertical: SPACING.xs,
+  },
+  forgotPasswordText: {
+    color: COLORS.primary,
+    fontSize: FONT.sm,
+    fontWeight: "700",
+  },
+  resetMessage: {
+    color: COLORS.textSecondary,
+    fontSize: FONT.sm,
+    lineHeight: 18,
+    marginBottom: SPACING.sm,
+    textAlign: "center",
+  },
   authBtn: {
     width: "100%",
     backgroundColor: COLORS.primary,

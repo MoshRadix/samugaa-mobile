@@ -1,20 +1,18 @@
-// src/services/syncService.ts
-// Offline-first background sync.
-// Strategy:
-//   1. On open / periodic interval, POST /api/sync with all unsynced local changes.
-//   2. Merge server changes back into local stores (last-write-wins).
-//   3. If offline, changes accumulate in local stores (synced=false) and flush when online.
-
 import NetInfo from "@react-native-community/netinfo";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { syncApi, STORAGE_KEYS } from "./apiService";
+import { Note, notesApi, STORAGE_KEYS, syncApi, Todo, todosApi } from "./apiService";
+import { localCache, PAGE_SIZE } from "./localCache";
 import { useNoteStore } from "../store/noteStore";
 import { useTodoStore } from "../store/todoStore";
 
 let _syncTimer: ReturnType<typeof setTimeout> | null = null;
-const SYNC_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
+const SYNC_INTERVAL_MS = 5 * 60 * 1000;
+const SYNC_PAGE_SIZE = 200;
 
-// ─── Public API ────────────────────────────────────────────────────────────
+type PullResult = {
+  notes: Note[];
+  todos: Todo[];
+};
 
 export async function startBackgroundSync() {
   await performSync();
@@ -29,10 +27,9 @@ export function stopBackgroundSync() {
 }
 
 export async function performSync(): Promise<{ success: boolean; message?: string }> {
-  // Check network
   const netState = await NetInfo.fetch();
   if (!netState.isConnected) {
-    return { success: false, message: "Offline – changes queued" };
+    return { success: false, message: "Offline - using cached data" };
   }
 
   const token = await AsyncStorage.getItem(STORAGE_KEYS.AUTH_TOKEN);
@@ -40,37 +37,31 @@ export async function performSync(): Promise<{ success: boolean; message?: strin
     return { success: false, message: "Not authenticated" };
   }
 
-  const since = (await AsyncStorage.getItem(STORAGE_KEYS.LAST_SYNC)) ?? undefined;
-
-  // Collect unsynced local changes
+  const since = (await localCache.getMeta("lastSync")) ?? undefined;
   const noteState = useNoteStore.getState();
   const todoState = useTodoStore.getState();
 
-  const unsyncedNotes = noteState.notes
-    .filter((n) => !n.synced)
-    .map((n) => ({
-      id: n.id,
-      clientId: n.clientId,
-      title: n.title,
-      content: n.content,
-      isDeleted: n.isDeleted,
-      clientUpdatedAt: n.updatedAt,
-    }));
+  const unsyncedNotes = (await localCache.getUnsyncedNotes()).map((note) => ({
+    id: note.id,
+    clientId: note.clientId,
+    title: note.title,
+    content: note.content,
+    isDeleted: note.isDeleted,
+    clientUpdatedAt: note.updatedAt,
+  }));
 
-  const unsyncedTodos = todoState.todos
-    .filter((t) => !t.synced)
-    .map((t) => ({
-      id: t.id,
-      clientId: t.clientId,
-      text: t.text,
-      done: t.done,
-      dueDate: t.dueDate,
-      priority: t.priority,
-      tags: t.tags,
-      isDeleted: t.isDeleted,
-      subtasks: t.subtasks,
-      clientUpdatedAt: t.updatedAt,
-    }));
+  const unsyncedTodos = (await localCache.getUnsyncedTodos()).map((todo) => ({
+    id: todo.id,
+    clientId: todo.clientId,
+    text: todo.text,
+    done: todo.done,
+    dueDate: todo.dueDate,
+    priority: todo.priority,
+    tags: todo.tags,
+    isDeleted: todo.isDeleted,
+    subtasks: todo.subtasks,
+    clientUpdatedAt: todo.updatedAt,
+  }));
 
   try {
     const result = await syncApi.sync({
@@ -79,28 +70,29 @@ export async function performSync(): Promise<{ success: boolean; message?: strin
       todos: unsyncedTodos,
     });
 
-    // ── Apply server note changes ──────────────────────────────────────
-    if (result.notes.serverChanges.length > 0) {
-      noteState.mergeServerChanges(result.notes.serverChanges);
-    }
-    // Mark locally unsynced notes as synced (by clientId)
-    const syncedClientIds = new Set([
-      ...result.notes.created,
-      ...result.notes.updated,
-    ]);
-    noteState.markSynced(syncedClientIds, result.notes.serverChanges);
+    await noteState.mergeServerChanges(result.notes.serverChanges);
+    await todoState.mergeServerChanges(result.todos.serverChanges);
 
-    // ── Apply server todo changes ──────────────────────────────────────
-    if (result.todos.serverChanges.length > 0) {
-      todoState.mergeServerChanges(result.todos.serverChanges);
-    }
-    todoState.markSynced(new Set([
-      ...result.todos.created,
-      ...result.todos.updated,
-    ]), result.todos.serverChanges);
+    await noteState.markSynced(
+      new Set([...result.notes.created, ...result.notes.updated]),
+      result.notes.serverChanges,
+    );
+    await todoState.markSynced(
+      new Set([...result.todos.created, ...result.todos.updated]),
+      result.todos.serverChanges,
+    );
 
-    // ── Update last-sync timestamp ─────────────────────────────────────
+    const pulled = await pullDeltaPages(result.syncedAt);
+    if (pulled.notes.length > 0) await noteState.mergeServerChanges(pulled.notes);
+    if (pulled.todos.length > 0) await todoState.mergeServerChanges(pulled.todos);
+
+    await localCache.setMeta("lastSync", result.syncedAt);
     await AsyncStorage.setItem(STORAGE_KEYS.LAST_SYNC, result.syncedAt);
+
+    await Promise.all([
+      noteState.loadFromStorage(noteState.query),
+      todoState.loadFromStorage(todoState.query),
+    ]);
 
     return { success: true };
   } catch (err) {
@@ -109,7 +101,63 @@ export async function performSync(): Promise<{ success: boolean; message?: strin
   }
 }
 
-// ─── Private ───────────────────────────────────────────────────────────────
+async function pullDeltaPages(syncedAt: string): Promise<PullResult> {
+  const since = (await localCache.getMeta("lastSync")) ?? undefined;
+  const notes: Note[] = [];
+  const todos: Todo[] = [];
+
+  let noteOffset = 0;
+  while (true) {
+    const page = await notesApi.listPage({
+      updated_after: since,
+      limit: SYNC_PAGE_SIZE,
+      offset: noteOffset,
+    });
+    notes.push(...page.items.map((note) => ({ ...note, synced: true })));
+    noteOffset += page.items.length;
+    await localCache.setMeta("notesTotal", String(page.total ?? notes.length));
+    await localCache.setMeta("notesCursor", page.nextCursor ?? "");
+    if (!page.hasMore || page.items.length === 0) break;
+  }
+
+  let todoOffset = 0;
+  while (true) {
+    const page = await todosApi.listPage({
+      updated_after: since,
+      limit: SYNC_PAGE_SIZE,
+      offset: todoOffset,
+    });
+    todos.push(...page.items.map((todo) => ({ ...todo, synced: true })));
+    todoOffset += page.items.length;
+    await localCache.setMeta("todosTotal", String(page.total ?? todos.length));
+    await localCache.setMeta("todosCursor", page.nextCursor ?? "");
+    if (!page.hasMore || page.items.length === 0) break;
+  }
+
+  await localCache.setMeta("lastDeltaAttempt", syncedAt);
+  await localCache.upsertNotes(notes);
+  await localCache.upsertTodos(todos);
+
+  return { notes, todos };
+}
+
+export async function prefetchAllPages() {
+  let offset = 0;
+  while (true) {
+    const page = await notesApi.listPage({ limit: PAGE_SIZE, offset });
+    await localCache.upsertNotes(page.items.map((note) => ({ ...note, synced: true })));
+    offset += page.items.length;
+    if (!page.hasMore || page.items.length === 0) break;
+  }
+
+  offset = 0;
+  while (true) {
+    const page = await todosApi.listPage({ limit: PAGE_SIZE, offset });
+    await localCache.upsertTodos(page.items.map((todo) => ({ ...todo, synced: true })));
+    offset += page.items.length;
+    if (!page.hasMore || page.items.length === 0) break;
+  }
+}
 
 function scheduleNext() {
   _syncTimer = setTimeout(async () => {

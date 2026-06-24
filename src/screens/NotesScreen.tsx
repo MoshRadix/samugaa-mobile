@@ -10,23 +10,39 @@ import {
   StatusBar,
   RefreshControl,
   Alert,
+  ActivityIndicator,
 } from "react-native";
 import { useRouter } from "expo-router";
 import { useNoteStore } from "../store/noteStore";
 import { performSync } from "../services/syncService";
 import { COLORS, SPACING, RADIUS, FONT } from "../theme";
 import { SyncButton } from "../components/sync-button";
+import { containsThaana, divehiTextStyle } from "../utils/divehi";
 import dayjs from "dayjs";
 import relativeTime from "dayjs/plugin/relativeTime";
 dayjs.extend(relativeTime);
 
 export default function NotesScreen() {
   const router = useRouter();
-  const { notes, createNote, deleteNote, loadFromStorage } = useNoteStore();
+  const {
+    notes,
+    createNote,
+    deleteNote,
+    loadFromStorage,
+    loadNextPage,
+    loadingMore,
+    hasMore,
+  } = useNoteStore();
   const [query, setQuery] = useState("");
   const [syncing, setSyncing] = useState(false);
 
-  useEffect(() => { loadFromStorage(); }, [loadFromStorage]);
+  useEffect(() => {
+    const timeout = setTimeout(() => {
+      loadFromStorage({ q: query });
+    }, 180);
+
+    return () => clearTimeout(timeout);
+  }, [loadFromStorage, query]);
 
   const visible = useMemo(() => {
     const q = query.toLowerCase();
@@ -119,27 +135,49 @@ export default function NotesScreen() {
             </Text>
           </View>
         }
-        renderItem={({ item }) => (
-          <TouchableOpacity
-            style={s.card}
-            onPress={() =>
-              router.push({ pathname: "/note/[clientId]", params: { clientId: item.clientId } })
-            }
-            onLongPress={() => handleDelete(item.clientId, item.title)}
-            activeOpacity={0.7}
-          >
-            <View style={s.cardTop}>
-              <Text style={s.cardTitle} numberOfLines={1}>
-                {item.title || "Untitled"}
-              </Text>
-              {!item.synced && <View style={s.dot} />}
+        onEndReached={() => {
+          if (hasMore) void loadNextPage();
+        }}
+        onEndReachedThreshold={0.4}
+        ListFooterComponent={
+          loadingMore ? (
+            <View style={s.footerLoading}>
+              <ActivityIndicator color={COLORS.primary} />
             </View>
-            <Text style={s.cardPreview} numberOfLines={2}>
-              {item.content?.replace(/\n/g, " ") || "No content"}
-            </Text>
-            <Text style={s.cardDate}>{dayjs(item.updatedAt).fromNow()}</Text>
-          </TouchableOpacity>
-        )}
+          ) : null
+        }
+        renderItem={({ item }) => {
+          const hasDivehiTitle = containsThaana(item.title);
+          const hasDivehiContent = containsThaana(item.content);
+
+          return (
+            <TouchableOpacity
+              style={s.card}
+              onPress={() =>
+                router.push({ pathname: "/note/[clientId]", params: { clientId: item.clientId } })
+              }
+              onLongPress={() => handleDelete(item.clientId, item.title)}
+              activeOpacity={0.7}
+            >
+              <View style={s.cardTop}>
+                <Text
+                  style={[s.cardTitle, hasDivehiTitle && divehiTextStyle(item.title)]}
+                  numberOfLines={1}
+                >
+                  {item.title || "Untitled"}
+                </Text>
+                {!item.synced && <View style={s.dot} />}
+              </View>
+              <Text
+                style={[s.cardPreview, hasDivehiContent && divehiTextStyle(item.content)]}
+                numberOfLines={2}
+              >
+                {item.content?.replace(/\n/g, " ") || "No content"}
+              </Text>
+              <Text style={s.cardDate}>{dayjs(item.updatedAt).fromNow()}</Text>
+            </TouchableOpacity>
+          );
+        }}
       />
     </View>
   );
@@ -221,4 +259,8 @@ const s = StyleSheet.create({
   },
   cardPreview: { fontSize: FONT.sm, color: COLORS.textSecondary, marginBottom: 6, lineHeight: 18 },
   cardDate: { fontSize: FONT.xs, color: COLORS.textMuted },
+  footerLoading: {
+    alignItems: "center",
+    paddingVertical: SPACING.lg,
+  },
 });

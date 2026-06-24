@@ -13,6 +13,7 @@ import dayjs from "dayjs";
 import { useNoteStore } from "../store/noteStore";
 import { COLORS, FONT, SPACING } from "../theme";
 import { Note } from "../services/apiService";
+import { divehiTextStyle } from "../utils/divehi";
 
 const AUTOSAVE_DELAY = 800;
 
@@ -121,7 +122,7 @@ function NoteEditorForm({
       </View>
 
       <TextInput
-        style={styles.titleInput}
+        style={[styles.titleInput, divehiTextStyle(title)]}
         value={title}
         onChangeText={(nextTitle) => {
           setTitle(nextTitle);
@@ -135,7 +136,7 @@ function NoteEditorForm({
       />
 
       <TextInput
-        style={styles.contentInput}
+        style={[styles.contentInput, divehiTextStyle(content)]}
         value={content}
         onChangeText={(nextContent) => {
           setContent(nextContent);

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Alert,
+  ActivityIndicator,
   FlatList,
   KeyboardAvoidingView,
   Modal,
@@ -22,14 +23,21 @@ import { COLORS, FONT, RADIUS, SPACING, priorityColor } from "../theme";
 
 type PriorityFilter = "all" | "low" | "medium" | "high";
 type StatusFilter = "all" | "pending" | "done";
+type TodoDateGroup = {
+  key: string;
+  title: string;
+  subtitle: string;
+  data: Todo[];
+};
 type TodoForm = {
   text: string;
   dueDate: string;
   priority: "low" | "medium" | "high";
   tags: string[];
   tagInput: string;
-  subtaskText: string;
 };
+
+type PillTone = "status" | "priorityHigh" | "priorityMedium" | "priorityLow" | "custom";
 
 const emptyForm: TodoForm = {
   text: "",
@@ -37,8 +45,57 @@ const emptyForm: TodoForm = {
   priority: "medium",
   tags: [],
   tagInput: "",
-  subtaskText: "",
 };
+
+type AbstractShape = {
+  id: string;
+  size: number;
+  top: number;
+  left: number;
+  color: string;
+  opacity: number;
+  rotate: string;
+  radius: number;
+};
+
+const abstractPalette = [
+  COLORS.primaryLight,
+  COLORS.accentLight,
+  COLORS.skyLight,
+  "#f4ecd8",
+  "#e9f3e5",
+];
+
+function createAbstractShapes() {
+  return Array.from({ length: 9 }, (_, index): AbstractShape => {
+    const size = 58 + Math.round(Math.random() * 112);
+    return {
+      id: `shape-${index}`,
+      size,
+      top: Math.round(Math.random() * 760) - 80,
+      left: Math.round(Math.random() * 360) - 72,
+      color: abstractPalette[index % abstractPalette.length],
+      opacity: 0.3 + Math.random() * 0.22,
+      rotate: `${Math.round(Math.random() * 56) - 28}deg`,
+      radius: index % 3 === 0 ? 28 : RADIUS.full,
+    };
+  });
+}
+
+const abstractShapes = createAbstractShapes();
+
+const statusFilters: { value: StatusFilter; label: string }[] = [
+  { value: "all", label: "All" },
+  { value: "pending", label: "In Progress" },
+  { value: "done", label: "Completed" },
+];
+
+const priorityFilters: { value: PriorityFilter; label: string; tone: PillTone }[] = [
+  { value: "all", label: "Any", tone: "custom" },
+  { value: "high", label: "High", tone: "priorityHigh" },
+  { value: "medium", label: "Medium", tone: "priorityMedium" },
+  { value: "low", label: "Low", tone: "priorityLow" },
+];
 
 function normalizeTag(tag: string) {
   return tag.trim().replace(/\s+/g, " ").toLowerCase();
@@ -48,21 +105,72 @@ function normalizeTags(tags: string[]) {
   return Array.from(new Set(tags.map(normalizeTag).filter(Boolean)));
 }
 
+function getTodoDateKey(todo: Todo) {
+  return todo.dueDate || "no-date";
+}
+
+function formatGroupTitle(key: string) {
+  if (key === "no-date") return "No date";
+
+  const date = dayjs(key);
+  if (date.isSame(dayjs(), "day")) return "Today";
+  if (date.isSame(dayjs().add(1, "day"), "day")) return "Tomorrow";
+  if (date.isSame(dayjs().subtract(1, "day"), "day")) return "Yesterday";
+
+  return date.format("dddd, MMM D");
+}
+
+function formatGroupSubtitle(key: string, count: number) {
+  const taskLabel = count === 1 ? "task" : "tasks";
+  if (key === "no-date") return `${count} ${taskLabel}`;
+
+  return `${dayjs(key).format("YYYY-MM-DD")} · ${count} ${taskLabel}`;
+}
+
+function compareByDateThenProgress(a: Todo, b: Todo) {
+  const aDate = getTodoDateKey(a);
+  const bDate = getTodoDateKey(b);
+
+  if (aDate !== bDate) {
+    if (aDate === "no-date") return 1;
+    if (bDate === "no-date") return -1;
+    return aDate.localeCompare(bDate);
+  }
+
+  if (a.done !== b.done) return a.done ? 1 : -1;
+
+  return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+}
+
+function compareDateKeys(a: string, b: string) {
+  if (a === "no-date") return 1;
+  if (b === "no-date") return -1;
+  return a.localeCompare(b);
+}
+
+function formatLateLabel(dueDate: string) {
+  const daysLate = dayjs().startOf("day").diff(dayjs(dueDate).startOf("day"), "day");
+  const dayLabel = daysLate === 1 ? "day" : "days";
+
+  return `Late by ${daysLate} ${dayLabel}`;
+}
+
 export default function TodoScreen() {
   const {
     todos,
     loadFromStorage,
+    loadNextPage,
     createTodo,
     toggleDone,
     deleteTodo,
     updateTodo,
-    addSubtask,
-    toggleSubtask,
-    deleteSubtask,
+    loadingMore,
+    hasMore,
   } = useTodoStore();
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [priorityFilter, setPriorityFilter] = useState<PriorityFilter>("all");
+  const [filtersCollapsed, setFiltersCollapsed] = useState(true);
   const [tagFilter, setTagFilter] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [syncing, setSyncing] = useState(false);
@@ -72,8 +180,17 @@ export default function TodoScreen() {
   const [form, setForm] = useState<TodoForm>(emptyForm);
 
   useEffect(() => {
-    loadFromStorage();
-  }, [loadFromStorage]);
+    const timeout = setTimeout(() => {
+      loadFromStorage({
+        q: query,
+        done: statusFilter === "all" ? undefined : statusFilter === "done",
+        priority: priorityFilter,
+        tag: tagFilter,
+      });
+    }, 180);
+
+    return () => clearTimeout(timeout);
+  }, [loadFromStorage, priorityFilter, query, statusFilter, tagFilter]);
 
   const allTags = useMemo(
     () =>
@@ -98,14 +215,44 @@ export default function TodoScreen() {
       .filter((todo) => priorityFilter === "all" || todo.priority === priorityFilter)
       .filter((todo) => !tagFilter || todo.tags.includes(tagFilter))
       .filter((todo) => !q || todo.text.toLowerCase().includes(q) || todo.tags.some((tag) => tag.includes(q)))
-      .sort((a, b) => {
-        if (a.done !== b.done) return a.done ? 1 : -1;
-        if (a.dueDate && b.dueDate) return a.dueDate.localeCompare(b.dueDate);
-        return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
-      });
+      .sort(compareByDateThenProgress);
   }, [todos, statusFilter, priorityFilter, tagFilter, query]);
 
+  const visibleGroups = useMemo<TodoDateGroup[]>(() => {
+    const groups = new Map<string, Todo[]>();
+
+    for (const todo of visible) {
+      const key = getTodoDateKey(todo);
+      const group = groups.get(key) ?? [];
+      group.push(todo);
+      groups.set(key, group);
+    }
+
+    return Array.from(groups.entries())
+      .sort(([aKey, aData], [bKey, bData]) => {
+        const aHasPending = aData.some((todo) => !todo.done);
+        const bHasPending = bData.some((todo) => !todo.done);
+
+        if (aHasPending !== bHasPending) return aHasPending ? -1 : 1;
+
+        return compareDateKeys(aKey, bKey);
+      })
+      .map(([key, data]) => ({
+        key,
+        title: formatGroupTitle(key),
+        subtitle: formatGroupSubtitle(key, data.length),
+        data: data.sort(compareByDateThenProgress),
+      }));
+  }, [visible]);
+
   const unsynced = todos.filter((todo) => !todo.isDeleted && !todo.synced).length;
+  const statusSummary =
+    statusFilters.find((status) => status.value === statusFilter)?.label ?? "All";
+  const prioritySummary =
+    priorityFilters.find((priority) => priority.value === priorityFilter)?.label ?? "Any";
+  const filterSummary = [statusSummary, prioritySummary, tagFilter]
+    .filter((item, index) => index < 2 || Boolean(item))
+    .join(" / ");
   const datePickerValue = form.dueDate && dayjs(form.dueDate).isValid()
     ? dayjs(form.dueDate).toDate()
     : new Date();
@@ -132,7 +279,6 @@ export default function TodoScreen() {
       priority: todo.priority,
       tags: normalizeTags(todo.tags),
       tagInput: "",
-      subtaskText: "",
     });
     setShowModal(true);
   };
@@ -180,16 +326,6 @@ export default function TodoScreen() {
     setForm((current) => ({ ...current, dueDate: dayjs(selectedDate).format("YYYY-MM-DD") }));
   };
 
-  const handleAddSubtask = () => {
-    if (!editing || !form.subtaskText.trim()) return;
-
-    addSubtask(editing.clientId, form.subtaskText.trim());
-    setForm((current) => ({ ...current, subtaskText: "" }));
-
-    const updated = useTodoStore.getState().todos.find((todo) => todo.clientId === editing.clientId);
-    if (updated) setEditing(updated);
-  };
-
   const handleDelete = (todo: Todo) => {
     Alert.alert("Delete Task", `Delete "${todo.text}"?`, [
       { text: "Cancel", style: "cancel" },
@@ -199,6 +335,7 @@ export default function TodoScreen() {
 
   return (
     <View style={styles.root}>
+      <AbstractBackdrop shapes={abstractShapes} />
       <View style={styles.header}>
         <Text style={styles.headerTitle}>To-Do</Text>
         <View style={styles.headerRight}>
@@ -214,83 +351,115 @@ export default function TodoScreen() {
         </View>
       </View>
 
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        style={styles.filterBar}
-        contentContainerStyle={styles.filterContent}
-      >
-        {(["all", "pending", "done"] as StatusFilter[]).map((filter) => (
-          <TouchableOpacity
-            key={filter}
-            style={[styles.pill, statusFilter === filter && styles.pillActive]}
-            onPress={() => setStatusFilter(filter)}
-          >
-            <Text style={[styles.pillText, statusFilter === filter && styles.pillTextActive]}>
-              {filter === "all" ? "All" : filter === "pending" ? "Pending" : "Done"}
-            </Text>
-          </TouchableOpacity>
-        ))}
-        <View style={styles.pillDivider} />
-        {(["all", "high", "medium", "low"] as PriorityFilter[]).map((priority) => (
-          <TouchableOpacity
-            key={priority}
-            style={[styles.pill, priorityFilter === priority && styles.pillActive]}
-            onPress={() => setPriorityFilter(priority)}
-          >
-            <View
-              style={[
-                styles.priorityDot,
-                priority !== "all" && { backgroundColor: priorityColor(priority) },
-              ]}
-            />
-            <Text style={[styles.pillText, priorityFilter === priority && styles.pillTextActive]}>
-              {priority === "all" ? "Any" : priority.charAt(0).toUpperCase() + priority.slice(1)}
-            </Text>
-          </TouchableOpacity>
-        ))}
-        {allTags.length > 0 && <View style={styles.pillDivider} />}
-        {allTags.map((tag) => (
-          <TouchableOpacity
-            key={tag}
-            style={[styles.pill, tagFilter === tag && styles.pillActive]}
-            onPress={() => setTagFilter((current) => (current === tag ? null : tag))}
-          >
-            <Text style={[styles.pillText, tagFilter === tag && styles.pillTextActive]}>{tag}</Text>
-          </TouchableOpacity>
-        ))}
-      </ScrollView>
+      <View style={styles.topPanel}>
+        <View style={styles.searchWrap}>
+          <TextInput
+            style={styles.searchInput}
+            placeholder="Search tasks or tags..."
+            placeholderTextColor={COLORS.textMuted}
+            value={query}
+            onChangeText={setQuery}
+            clearButtonMode="while-editing"
+            accessibilityLabel="Search tasks and tags"
+          />
+        </View>
 
-      <View style={styles.searchWrap}>
-        <TextInput
-          style={styles.searchInput}
-          placeholder="Search tasks or tags..."
-          placeholderTextColor={COLORS.textMuted}
-          value={query}
-          onChangeText={setQuery}
-          clearButtonMode="while-editing"
-        />
+        <View style={styles.filtersPanel}>
+          <TouchableOpacity
+            style={styles.filterHeader}
+            onPress={() => setFiltersCollapsed((collapsed) => !collapsed)}
+            activeOpacity={0.72}
+            accessibilityRole="button"
+            accessibilityState={{ expanded: !filtersCollapsed }}
+            accessibilityLabel="Task filters"
+          >
+            <Text style={[styles.filterLabel, styles.filterHeaderLabel]}>Tags</Text>
+            <View style={styles.filterHeaderRight}>
+              <Text style={styles.filterSummary} numberOfLines={1}>
+                {filterSummary}
+              </Text>
+              <Text style={styles.filterToggle}>{filtersCollapsed ? "Show" : "Hide"}</Text>
+            </View>
+          </TouchableOpacity>
+
+          {!filtersCollapsed && (
+            <>
+              <FilterGroup title="Status">
+                {statusFilters.map((filter) => (
+                  <FilterPill
+                    key={filter.value}
+                    label={filter.label}
+                    tone="status"
+                    shape="status"
+                    selected={statusFilter === filter.value}
+                    onPress={() => setStatusFilter(filter.value)}
+                  />
+                ))}
+              </FilterGroup>
+
+              <FilterGroup title="Priority">
+                {priorityFilters.map((priority) => (
+                  <FilterPill
+                    key={priority.value}
+                    label={priority.label}
+                    tone={priority.tone}
+                    shape="priority"
+                    selected={priorityFilter === priority.value}
+                    onPress={() => setPriorityFilter(priority.value)}
+                  />
+                ))}
+              </FilterGroup>
+
+              {allTags.length > 0 && (
+                <FilterGroup title="Custom">
+                  {allTags.map((tag) => (
+                    <FilterPill
+                      key={tag}
+                      label={tag}
+                      tone="custom"
+                      shape="custom"
+                      selected={tagFilter === tag}
+                      onPress={() => setTagFilter((current) => (current === tag ? null : tag))}
+                    />
+                  ))}
+                </FilterGroup>
+              )}
+            </>
+          )}
+        </View>
       </View>
 
       <FlatList
-        data={visible}
-        keyExtractor={(item) => item.clientId}
+        data={visibleGroups}
+        style={styles.list}
+        keyExtractor={(item) => item.key}
         refreshControl={
           <RefreshControl refreshing={syncing} onRefresh={handleSync} tintColor={COLORS.primary} />
         }
-        contentContainerStyle={visible.length === 0 ? styles.emptyContainer : styles.listContent}
+        contentContainerStyle={visibleGroups.length === 0 ? styles.emptyContainer : styles.listContent}
         ListEmptyComponent={
           <View style={styles.empty}>
             <Text style={styles.emptyTitle}>{query ? "No tasks found" : "No tasks yet"}</Text>
             <Text style={styles.emptySubtitle}>Tap + to add a task</Text>
           </View>
         }
+        onEndReached={() => {
+          if (hasMore) void loadNextPage();
+        }}
+        onEndReachedThreshold={0.4}
+        ListFooterComponent={
+          loadingMore ? (
+            <View style={styles.footerLoading}>
+              <ActivityIndicator color={COLORS.primary} />
+            </View>
+          ) : null
+        }
         renderItem={({ item }) => (
-          <TodoCard
-            item={item}
-            onToggle={() => toggleDone(item.clientId)}
-            onEdit={() => openEdit(item)}
-            onDelete={() => handleDelete(item)}
+          <DatePanel
+            group={item}
+            onToggle={(todo) => toggleDone(todo.clientId)}
+            onEdit={openEdit}
+            onDelete={handleDelete}
           />
         )}
       />
@@ -425,42 +594,93 @@ export default function TodoScreen() {
               </View>
             )}
 
-            {editing && (
-              <>
-                <Text style={styles.fieldLabel}>Subtasks</Text>
-                {editing.subtasks.map((subtask, index) => (
-                  <View key={`${subtask.text}-${index}`} style={styles.subtaskRow}>
-                    <TouchableOpacity
-                      onPress={() => toggleSubtask(editing.clientId, index)}
-                      style={[styles.subCheck, subtask.done && styles.subCheckDone]}
-                    />
-                    <Text style={[styles.subText, subtask.done && styles.subTextDone]}>
-                      {subtask.text}
-                    </Text>
-                    <TouchableOpacity onPress={() => deleteSubtask(editing.clientId, index)}>
-                      <Text style={styles.subDelete}>x</Text>
-                    </TouchableOpacity>
-                  </View>
-                ))}
-                <View style={styles.addSubRow}>
-                  <TextInput
-                    style={[styles.fieldInput, { flex: 1 }]}
-                    value={form.subtaskText}
-                    onChangeText={(value) => setForm((current) => ({ ...current, subtaskText: value }))}
-                    placeholder="Add subtask..."
-                    placeholderTextColor={COLORS.textMuted}
-                    onSubmitEditing={handleAddSubtask}
-                    returnKeyType="done"
-                  />
-                  <TouchableOpacity style={styles.addSubBtn} onPress={handleAddSubtask}>
-                    <Text style={styles.addSubBtnText}>Add</Text>
-                  </TouchableOpacity>
-                </View>
-              </>
-            )}
           </ScrollView>
         </KeyboardAvoidingView>
       </Modal>
+    </View>
+  );
+}
+
+function FilterGroup({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <View style={styles.filterGroup}>
+      <Text style={styles.filterLabel}>{title}</Text>
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={styles.filterContent}
+      >
+        {children}
+      </ScrollView>
+    </View>
+  );
+}
+
+function FilterPill({
+  label,
+  tone,
+  shape,
+  selected,
+  onPress,
+}: {
+  label: string;
+  tone: PillTone;
+  shape: "status" | "priority" | "custom";
+  selected: boolean;
+  onPress: () => void;
+}) {
+  const toneStyle = pillToneStyles[tone];
+
+  return (
+    <TouchableOpacity
+      style={[
+        styles.pill,
+        { backgroundColor: selected ? toneStyle.activeBackground : toneStyle.background },
+        { borderColor: selected ? toneStyle.activeBorder : toneStyle.border },
+      ]}
+      onPress={onPress}
+      activeOpacity={0.78}
+      accessibilityRole="button"
+      accessibilityState={{ selected }}
+      accessibilityLabel={`${label} ${shape} filter`}
+    >
+      <View
+        style={[
+          styles.pillIcon,
+          styles[`${shape}Icon`],
+          { backgroundColor: selected ? toneStyle.activeIcon : toneStyle.icon },
+        ]}
+      />
+      <Text style={[styles.pillText, { color: selected ? toneStyle.activeText : toneStyle.text }]}>
+        {label}
+      </Text>
+    </TouchableOpacity>
+  );
+}
+
+function AbstractBackdrop({ shapes }: { shapes: AbstractShape[] }) {
+  return (
+    <View pointerEvents="none" style={styles.backdrop}>
+      {shapes.map((shape) => (
+        <View
+          key={shape.id}
+          style={[
+            styles.abstractShape,
+            {
+              width: shape.size,
+              height: shape.size,
+              top: shape.top,
+              left: shape.left,
+              backgroundColor: shape.color,
+              opacity: shape.opacity,
+              borderRadius: shape.radius,
+              transform: [{ rotate: shape.rotate }],
+            },
+          ]}
+        />
+      ))}
+      <View style={styles.abstractLine} />
     </View>
   );
 }
@@ -470,19 +690,25 @@ function TodoCard({
   onToggle,
   onEdit,
   onDelete,
+  isLast,
 }: {
   item: Todo;
   onToggle: () => void;
   onEdit: () => void;
   onDelete: () => void;
+  isLast?: boolean;
 }) {
   const isOverdue =
     !item.done && item.dueDate && item.dueDate < dayjs().format("YYYY-MM-DD");
-  const completedSubtasks = item.subtasks.filter((subtask) => subtask.done).length;
 
   return (
     <TouchableOpacity
-      style={[styles.card, isOverdue && styles.cardOverdue, item.done && styles.cardDone]}
+      style={[
+        styles.taskItem,
+        isOverdue && styles.taskItemOverdue,
+        item.done && styles.taskItemDone,
+        isLast && styles.taskItemLast,
+      ]}
       onPress={onEdit}
       onLongPress={onDelete}
       activeOpacity={0.8}
@@ -509,7 +735,7 @@ function TodoCard({
 
           {item.dueDate && (
             <Text style={[styles.dueDate, isOverdue && styles.dueDateOverdue]}>
-              {isOverdue ? "Late: " : "Due: "}
+              {isOverdue ? `${formatLateLabel(item.dueDate)}: ` : "Due: "}
               {dayjs(item.dueDate).format("MMM D, YYYY")}
             </Text>
           )}
@@ -529,27 +755,121 @@ function TodoCard({
             </View>
           )}
 
-          {item.subtasks.length > 0 && (
-            <View style={styles.subtaskProgress}>
-              <View
-                style={[
-                  styles.progressBar,
-                  { width: `${(completedSubtasks / item.subtasks.length) * 100}%` },
-                ]}
-              />
-              <Text style={styles.subtaskCount}>
-                {completedSubtasks}/{item.subtasks.length}
-              </Text>
-            </View>
-          )}
         </View>
       </View>
     </TouchableOpacity>
   );
 }
 
+function DatePanel({
+  group,
+  onToggle,
+  onEdit,
+  onDelete,
+}: {
+  group: TodoDateGroup;
+  onToggle: (todo: Todo) => void;
+  onEdit: (todo: Todo) => void;
+  onDelete: (todo: Todo) => void;
+}) {
+  return (
+    <View style={styles.datePanel}>
+      <View style={styles.datePanelHeader}>
+        <Text style={styles.datePanelTitle}>{group.title}</Text>
+        <Text style={styles.datePanelSubtitle}>{group.subtitle}</Text>
+      </View>
+      <View style={styles.datePanelBody}>
+        {group.data.map((todo, index) => (
+          <TodoCard
+            key={todo.clientId}
+            item={todo}
+            onToggle={() => onToggle(todo)}
+            onEdit={() => onEdit(todo)}
+            onDelete={() => onDelete(todo)}
+            isLast={index === group.data.length - 1}
+          />
+        ))}
+      </View>
+    </View>
+  );
+}
+
+const pillToneStyles = {
+  status: {
+    background: "#eef8f2",
+    border: "#bfdcc9",
+    text: "#22583a",
+    icon: COLORS.success,
+    activeBackground: "#246b45",
+    activeBorder: "#246b45",
+    activeText: "#ffffff",
+    activeIcon: "#ffffff",
+  },
+  priorityHigh: {
+    background: "#fff0f1",
+    border: "#f2c7cc",
+    text: "#9f3038",
+    icon: COLORS.danger,
+    activeBackground: "#b13c45",
+    activeBorder: "#b13c45",
+    activeText: "#ffffff",
+    activeIcon: "#ffffff",
+  },
+  priorityMedium: {
+    background: COLORS.skyLight,
+    border: "#bfd0e8",
+    text: "#2d558a",
+    icon: COLORS.sky,
+    activeBackground: "#365f96",
+    activeBorder: "#365f96",
+    activeText: "#ffffff",
+    activeIcon: "#ffffff",
+  },
+  priorityLow: {
+    background: "#edf8f1",
+    border: "#badfc8",
+    text: "#27613f",
+    icon: COLORS.success,
+    activeBackground: "#34784d",
+    activeBorder: "#34784d",
+    activeText: "#ffffff",
+    activeIcon: "#ffffff",
+  },
+  custom: {
+    background: "#fbf5e8",
+    border: "#e8d7ad",
+    text: "#6e5515",
+    icon: COLORS.warning,
+    activeBackground: "#7b611d",
+    activeBorder: "#7b611d",
+    activeText: "#ffffff",
+    activeIcon: "#ffffff",
+  },
+} as const;
+
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: COLORS.background },
+  backdrop: {
+    position: "absolute",
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    overflow: "hidden",
+  },
+  abstractShape: {
+    position: "absolute",
+  },
+  abstractLine: {
+    position: "absolute",
+    width: 180,
+    height: 180,
+    right: -74,
+    top: 94,
+    borderRadius: RADIUS.full,
+    borderWidth: 26,
+    borderColor: "rgba(37, 111, 104, 0.08)",
+  },
   header: {
     flexDirection: "row",
     alignItems: "center",
@@ -560,6 +880,7 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.surface,
     borderBottomWidth: 1,
     borderBottomColor: COLORS.border,
+    zIndex: 1,
   },
   headerTitle: { fontSize: FONT.xxl, fontWeight: "700", color: COLORS.text },
   headerRight: { flexDirection: "row", alignItems: "center", gap: SPACING.sm },
@@ -576,21 +897,63 @@ const styles = StyleSheet.create({
   newBtn: {
     backgroundColor: COLORS.primary,
     borderRadius: RADIUS.full,
-    width: 38,
-    height: 38,
+    width: 36,
+    height: 36,
     alignItems: "center",
     justifyContent: "center",
   },
   newBtnText: { color: "#fff", fontSize: 22, fontWeight: "300", lineHeight: 26 },
-  filterBar: {
-    backgroundColor: COLORS.surface,
+  topPanel: {
+    backgroundColor: "rgba(255, 255, 255, 0.82)",
     borderBottomWidth: 1,
-    borderBottomColor: COLORS.border,
-    maxHeight: 44,
+    borderBottomColor: "rgba(37, 111, 104, 0.08)",
+    paddingBottom: SPACING.sm,
+    zIndex: 1,
+    boxShadow: "0 12px 28px rgba(25, 35, 31, 0.06)",
+  },
+  filtersPanel: {
+    gap: SPACING.xs,
+  },
+  filterGroup: {
+    gap: SPACING.xs,
+    paddingBottom: SPACING.xs,
+  },
+  filterHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: SPACING.lg,
+    minHeight: 28,
+  },
+  filterHeaderLabel: {
+    paddingHorizontal: 0,
+  },
+  filterHeaderRight: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: SPACING.sm,
+  },
+  filterLabel: {
+    paddingHorizontal: SPACING.lg,
+    fontSize: FONT.xs,
+    fontWeight: "800",
+    color: COLORS.textMuted,
+    textTransform: "uppercase",
+    letterSpacing: 0.8,
+  },
+  filterSummary: {
+    fontSize: FONT.xs,
+    fontWeight: "700",
+    color: COLORS.textSecondary,
+  },
+  filterToggle: {
+    fontSize: FONT.xs,
+    fontWeight: "800",
+    color: COLORS.primary,
   },
   filterContent: {
-    paddingHorizontal: SPACING.md,
-    paddingVertical: SPACING.xs,
+    paddingHorizontal: SPACING.lg,
+    paddingVertical: 2,
     gap: SPACING.xs,
     alignItems: "center",
   },
@@ -598,30 +961,32 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     paddingHorizontal: SPACING.md,
-    paddingVertical: SPACING.xs,
+    paddingVertical: SPACING.sm,
     borderRadius: RADIUS.full,
-    backgroundColor: COLORS.surfaceAlt,
-    gap: 4,
+    backgroundColor: "rgba(255, 255, 255, 0.84)",
+    borderWidth: 1,
+    borderColor: "rgba(37, 111, 104, 0.08)",
+    gap: 6,
+    minHeight: 36,
   },
-  pillActive: { backgroundColor: COLORS.primaryLight },
   pillText: { fontSize: FONT.sm, color: COLORS.textSecondary, fontWeight: "500" },
-  pillTextActive: { color: COLORS.primary },
-  pillDivider: {
-    width: 1,
-    height: 20,
-    backgroundColor: COLORS.border,
-    marginHorizontal: SPACING.xs,
-  },
-  priorityDot: {
+  pillIcon: {
     width: 8,
     height: 8,
-    borderRadius: 4,
-    backgroundColor: COLORS.border,
+  },
+  statusIcon: {
+    borderRadius: RADIUS.full,
+  },
+  priorityIcon: {
+    borderRadius: 2,
+    transform: [{ rotate: "45deg" }],
+  },
+  customIcon: {
+    borderRadius: 2,
   },
   searchWrap: {
     paddingHorizontal: SPACING.lg,
     paddingVertical: SPACING.sm,
-    backgroundColor: COLORS.surface,
   },
   searchInput: {
     backgroundColor: COLORS.surfaceAlt,
@@ -630,27 +995,69 @@ const styles = StyleSheet.create({
     paddingVertical: SPACING.sm,
     fontSize: FONT.md,
     color: COLORS.text,
+    borderWidth: 1,
+    borderColor: "rgba(37, 111, 104, 0.08)",
   },
-  listContent: { padding: SPACING.md },
-  emptyContainer: { flex: 1 },
+  list: { flex: 1 },
+  listContent: { padding: SPACING.md, paddingTop: SPACING.lg, paddingBottom: 96 },
+  emptyContainer: { flexGrow: 1, padding: SPACING.md, paddingBottom: 96 },
   empty: {
     flex: 1,
     alignItems: "center",
-    justifyContent: "center",
-    paddingTop: 100,
+    justifyContent: "flex-start",
+    paddingTop: SPACING.xxl,
   },
   emptyTitle: { fontSize: FONT.lg, fontWeight: "600", color: COLORS.text, marginBottom: SPACING.xs },
   emptySubtitle: { fontSize: FONT.sm, color: COLORS.textMuted },
-  card: {
-    backgroundColor: COLORS.surface,
-    borderRadius: RADIUS.md,
-    padding: SPACING.md,
-    marginBottom: SPACING.sm,
-    borderWidth: 1,
-    borderColor: COLORS.border,
+  footerLoading: {
+    alignItems: "center",
+    paddingVertical: SPACING.lg,
   },
-  cardOverdue: { borderColor: COLORS.danger, backgroundColor: "#fff8f8" },
-  cardDone: { opacity: 0.6 },
+  datePanel: {
+    backgroundColor: "rgba(255, 255, 255, 0.9)",
+    borderRadius: RADIUS.lg,
+    marginBottom: SPACING.md,
+    borderWidth: 1,
+    borderColor: "rgba(37, 111, 104, 0.1)",
+    boxShadow: "0 12px 30px rgba(25, 35, 31, 0.07)",
+    overflow: "hidden",
+  },
+  datePanelHeader: {
+    alignItems: "center",
+    backgroundColor: "rgba(223, 241, 238, 0.64)",
+    borderBottomWidth: 1,
+    borderBottomColor: "rgba(37, 111, 104, 0.08)",
+    flexDirection: "row",
+    justifyContent: "space-between",
+    gap: SPACING.md,
+    paddingHorizontal: SPACING.lg,
+    paddingVertical: SPACING.sm,
+  },
+  datePanelTitle: {
+    color: COLORS.text,
+    flex: 1,
+    fontSize: FONT.md,
+    fontWeight: "800",
+  },
+  datePanelSubtitle: {
+    color: COLORS.textMuted,
+    flexShrink: 0,
+    fontSize: FONT.xs,
+    fontVariant: ["tabular-nums"],
+    fontWeight: "700",
+    textAlign: "right",
+  },
+  datePanelBody: {
+    backgroundColor: "rgba(255, 255, 255, 0.76)",
+  },
+  taskItem: {
+    padding: SPACING.lg,
+    borderBottomWidth: 1.5,
+    borderBottomColor: "rgba(37, 111, 104, 0.18)",
+  },
+  taskItemOverdue: { backgroundColor: "#fff8f8" },
+  taskItemDone: { opacity: 0.6 },
+  taskItemLast: { borderBottomWidth: 0 },
   cardRow: { flexDirection: "row", gap: SPACING.sm },
   checkbox: {
     width: 22,
@@ -680,17 +1087,11 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.primaryLight,
     borderRadius: RADIUS.full,
     paddingHorizontal: SPACING.sm,
-    paddingVertical: 2,
+    paddingVertical: 4,
+    borderWidth: 1,
+    borderColor: "rgba(37, 111, 104, 0.08)",
   },
   tagText: { fontSize: FONT.xs, color: COLORS.primary, fontWeight: "600" },
-  subtaskProgress: { flexDirection: "row", alignItems: "center", gap: SPACING.xs, marginTop: 2 },
-  progressBar: {
-    height: 4,
-    backgroundColor: COLORS.success,
-    borderRadius: 2,
-    maxWidth: "60%",
-  },
-  subtaskCount: { fontSize: FONT.xs, color: COLORS.textMuted },
   modal: { flex: 1, backgroundColor: COLORS.surface },
   modalHeader: {
     flexDirection: "row",
@@ -786,31 +1187,4 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
   },
   suggestedTagText: { color: COLORS.textSecondary, fontSize: FONT.xs, fontWeight: "600" },
-  subtaskRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: SPACING.sm,
-    paddingVertical: SPACING.xs,
-    borderBottomWidth: 1,
-    borderBottomColor: COLORS.border,
-  },
-  subCheck: {
-    width: 20,
-    height: 20,
-    borderRadius: 10,
-    borderWidth: 2,
-    borderColor: COLORS.border,
-  },
-  subCheckDone: { backgroundColor: COLORS.success, borderColor: COLORS.success },
-  subText: { flex: 1, fontSize: FONT.md, color: COLORS.text },
-  subTextDone: { textDecorationLine: "line-through", color: COLORS.textMuted },
-  subDelete: { color: COLORS.textMuted, fontSize: FONT.md, padding: SPACING.xs },
-  addSubRow: { flexDirection: "row", gap: SPACING.sm, alignItems: "center", marginTop: SPACING.sm },
-  addSubBtn: {
-    backgroundColor: COLORS.primary,
-    borderRadius: RADIUS.md,
-    paddingHorizontal: SPACING.md,
-    paddingVertical: SPACING.sm,
-  },
-  addSubBtnText: { color: "#fff", fontWeight: "700", fontSize: FONT.sm },
 });

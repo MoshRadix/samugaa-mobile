@@ -15,6 +15,7 @@ interface AuthStore {
   loadSession: () => Promise<void>;
   login: (email: string, password: string) => Promise<boolean>;
   register: (email: string, password: string, name?: string) => Promise<boolean>;
+  requestPasswordReset: (email: string) => Promise<boolean>;
   logout: () => Promise<void>;
   clearError: () => void;
 }
@@ -102,6 +103,24 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
         [STORAGE_KEYS.DEVICE_ID, res.deviceId],
       ]);
       set({ user: res.user, token: res.token, loading: false });
+      return true;
+    } catch (err) {
+      set({ error: (err as Error).message, loading: false });
+      return false;
+    }
+  },
+
+  requestPasswordReset: async (email) => {
+    const normalizedEmail = email.trim().toLowerCase();
+    if (!EMAIL_PATTERN.test(normalizedEmail)) {
+      set({ error: "Enter a valid email address." });
+      return false;
+    }
+
+    set({ loading: true, error: null });
+    try {
+      await authApi.requestPasswordReset({ email: normalizedEmail });
+      set({ loading: false });
       return true;
     } catch (err) {
       set({ error: (err as Error).message, loading: false });

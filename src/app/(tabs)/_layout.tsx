@@ -1,13 +1,34 @@
 import { NativeTabs } from "expo-router/unstable-native-tabs";
 
+import { COLORS, FONT } from "@/theme";
+
 export default function TabsLayout() {
   return (
     <NativeTabs
-      tintColor="#1677ff"
-      labelStyle={{
-        fontSize: 12,
-        fontWeight: "600",
+      backgroundColor="rgba(255, 255, 255, 0.96)"
+      blurEffect="systemThinMaterialLight"
+      iconColor={{
+        default: COLORS.textMuted,
+        selected: COLORS.primary,
       }}
+      indicatorColor={COLORS.primaryLight}
+      labelVisibilityMode="labeled"
+      labelStyle={{
+        default: {
+          color: COLORS.textMuted,
+          fontSize: FONT.xs,
+          fontWeight: "600",
+        },
+        selected: {
+          color: COLORS.primary,
+          fontSize: FONT.xs,
+          fontWeight: "700",
+        },
+      }}
+      rippleColor="rgba(37, 111, 104, 0.12)"
+      shadowColor="rgba(23, 33, 31, 0.14)"
+      tintColor={COLORS.primary}
+      titlePositionAdjustment={{ vertical: -1 }}
       minimizeBehavior="onScrollDown"
     >
       <NativeTabs.Trigger name="notes" disableTransparentOnScrollEdge>

@@ -1,16 +1,20 @@
 export const COLORS = {
-  background: "#f4f7fb",
+  background: "#f6f3ee",
   surface: "#ffffff",
-  surfaceAlt: "#eef3f9",
-  border: "#d8e1ea",
-  primary: "#1677ff",
-  primaryLight: "#e6f0ff",
-  text: "#102033",
-  textSecondary: "#4b5b70",
-  textMuted: "#7b8ba0",
-  success: "#1f9d55",
-  warning: "#d97706",
-  danger: "#d64545",
+  surfaceAlt: "#f0f5f2",
+  border: "#dfe5df",
+  primary: "#256f68",
+  primaryLight: "#dff1ee",
+  text: "#17211f",
+  textSecondary: "#51615d",
+  textMuted: "#84918c",
+  success: "#2f8f5b",
+  warning: "#be7a19",
+  danger: "#c84c53",
+  accent: "#b76e79",
+  accentLight: "#f6e6e8",
+  sky: "#6a91c8",
+  skyLight: "#e6edf7",
 } as const;
 
 export const SPACING = {
@@ -41,10 +45,10 @@ export const FONT = {
 export function priorityColor(priority: "low" | "medium" | "high") {
   switch (priority) {
     case "low":
-      return "#22a06b";
+      return COLORS.success;
     case "medium":
-      return "#1677ff";
+      return COLORS.sky;
     case "high":
-      return "#d64545";
+      return COLORS.danger;
   }
 }

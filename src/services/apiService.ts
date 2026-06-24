@@ -70,6 +70,30 @@ export interface Todo {
   synced?: boolean;
 }
 
+export type PageParams = {
+  limit?: number;
+  offset?: number;
+  cursor?: string;
+  updated_after?: string;
+  since?: string;
+  q?: string;
+};
+
+export type TodoPageParams = PageParams & {
+  done?: string;
+  priority?: string;
+  tag?: string;
+  due_from?: string;
+  due_to?: string;
+};
+
+export type PageResponse<T> = {
+  items: T[];
+  total?: number;
+  nextCursor?: string | null;
+  hasMore: boolean;
+};
+
 // ─── Core fetch wrapper ────────────────────────────────────────────────────
 
 async function apiFetch<T>(
@@ -177,6 +201,12 @@ export const authApi = {
       body: JSON.stringify({ action: "login", ...data }),
     }),
 
+  requestPasswordReset: (data: { email: string }) =>
+    apiFetch<{ message?: string }>("/api/auth", {
+      method: "POST",
+      body: JSON.stringify({ action: "requestPasswordReset", ...data }),
+    }),
+
   me: () => apiFetch<{ user: ApiUser }>("/api/auth?action=me"),
 
   devices: () => apiFetch<{ devices: unknown[] }>("/api/auth?action=devices"),
@@ -185,7 +215,7 @@ export const authApi = {
 // ─── Notes ─────────────────────────────────────────────────────────────────
 
 export const notesApi = {
-  list: (params?: { since?: string; q?: string }) => {
+  list: (params?: PageParams) => {
     const qs = new URLSearchParams(
       Object.entries(params ?? {}).filter(([, v]) => v != null) as [
         string,
@@ -195,6 +225,19 @@ export const notesApi = {
     return apiFetch<{ notes: Note[]; total: number }>(
       `/api/notes${qs ? `?${qs}` : ""}`,
     );
+  },
+
+  listPage: async (params: PageParams = {}): Promise<PageResponse<Note>> => {
+    const limit = params.limit ?? 200;
+    const result = await notesApi.list({ ...params, limit });
+    return {
+      items: result.notes,
+      total: result.total,
+      nextCursor: result.notes.length >= limit
+        ? (params.offset != null ? String(params.offset + result.notes.length) : undefined)
+        : null,
+      hasMore: result.notes.length >= limit,
+    };
   },
 
   create: (note: Pick<Note, "title" | "content" | "clientId">) =>
@@ -219,7 +262,7 @@ export const notesApi = {
 // ─── Todos ─────────────────────────────────────────────────────────────────
 
 export const todosApi = {
-  list: (params?: { since?: string; done?: string }) => {
+  list: (params?: TodoPageParams) => {
     const qs = new URLSearchParams(
       Object.entries(params ?? {}).filter(([, v]) => v != null) as [
         string,
@@ -229,6 +272,19 @@ export const todosApi = {
     return apiFetch<{ todos: Todo[]; total: number }>(
       `/api/todos${qs ? `?${qs}` : ""}`,
     );
+  },
+
+  listPage: async (params: TodoPageParams = {}): Promise<PageResponse<Todo>> => {
+    const limit = params.limit ?? 200;
+    const result = await todosApi.list({ ...params, limit });
+    return {
+      items: result.todos,
+      total: result.total,
+      nextCursor: result.todos.length >= limit
+        ? (params.offset != null ? String(params.offset + result.todos.length) : undefined)
+        : null,
+      hasMore: result.todos.length >= limit,
+    };
   },
 
   create: (todo: Omit<Todo, "id" | "synced" | "syncVersion">) =>

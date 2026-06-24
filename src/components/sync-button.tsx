@@ -41,7 +41,7 @@ export function SyncButton({
               android: "sync",
               web: "sync",
             }}
-            size={isFull ? 18 : 21}
+            size={isFull ? 18 : 20}
             tintColor={isFull ? "#fff" : COLORS.primary}
           />
           {isFull && <Text style={styles.fullLabel}>{label}</Text>}
@@ -56,15 +56,15 @@ const styles = StyleSheet.create({
     alignItems: "center",
     backgroundColor: COLORS.surfaceAlt,
     borderRadius: RADIUS.full,
-    height: 38,
+    height: 36,
     justifyContent: "center",
-    width: 38,
+    width: 36,
   },
   compactContent: {
     alignItems: "center",
-    height: 24,
+    height: 22,
     justifyContent: "center",
-    width: 24,
+    width: 22,
   },
   compactFallbackIcon: {
     color: COLORS.primary,
