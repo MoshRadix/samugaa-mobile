@@ -11,10 +11,13 @@ interface AuthStore {
   token: string | null;
   loading: boolean;
   error: string | null;
+  pendingVerificationEmail: string | null;
+  verificationMessage: string | null;
   // Actions
   loadSession: () => Promise<void>;
   login: (email: string, password: string) => Promise<boolean>;
   register: (email: string, password: string, name?: string) => Promise<boolean>;
+  resendVerification: (email?: string) => Promise<boolean>;
   requestPasswordReset: (email: string) => Promise<boolean>;
   logout: () => Promise<void>;
   clearError: () => void;
@@ -25,6 +28,8 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
   token: null,
   loading: false,
   error: null,
+  pendingVerificationEmail: null,
+  verificationMessage: null,
 
   loadSession: async () => {
     try {
@@ -67,10 +72,32 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
         [STORAGE_KEYS.USER, JSON.stringify(res.user)],
         [STORAGE_KEYS.DEVICE_ID, res.deviceId ?? deviceId],
       ]);
-      set({ user: res.user, token: res.token, loading: false });
+      set({
+        user: res.user,
+        token: res.token,
+        loading: false,
+        pendingVerificationEmail: null,
+        verificationMessage: null,
+      });
       return true;
     } catch (err) {
-      set({ error: (err as Error).message, loading: false });
+      const body = (err as { body?: unknown }).body;
+      const requiresVerification =
+        !!body &&
+        typeof body === "object" &&
+        "requiresVerification" in body &&
+        Boolean((body as { requiresVerification?: unknown }).requiresVerification);
+
+      set({
+        error: (err as Error).message,
+        loading: false,
+        ...(requiresVerification
+          ? {
+              pendingVerificationEmail: normalizedEmail,
+              verificationMessage: (err as Error).message,
+            }
+          : {}),
+      });
       return false;
     }
   },
@@ -97,12 +124,56 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
         deviceName: getDeviceName(),
         platform: getPlatform(),
       });
+
+      if (!("token" in res)) {
+        if (res.deviceId) {
+          await AsyncStorage.setItem(STORAGE_KEYS.DEVICE_ID, res.deviceId);
+        }
+        set({
+          loading: false,
+          pendingVerificationEmail: normalizedEmail,
+          verificationMessage: res.message,
+        });
+        return true;
+      }
+
       await AsyncStorage.multiSet([
         [STORAGE_KEYS.AUTH_TOKEN, res.token],
         [STORAGE_KEYS.USER, JSON.stringify(res.user)],
         [STORAGE_KEYS.DEVICE_ID, res.deviceId],
       ]);
-      set({ user: res.user, token: res.token, loading: false });
+      set({
+        user: res.user,
+        token: res.token,
+        loading: false,
+        pendingVerificationEmail: null,
+        verificationMessage: null,
+      });
+      return true;
+    } catch (err) {
+      set({ error: (err as Error).message, loading: false });
+      return false;
+    }
+  },
+
+  resendVerification: async (email) => {
+    const normalizedEmail =
+      email?.trim().toLowerCase() ?? get().pendingVerificationEmail;
+    if (!normalizedEmail || !EMAIL_PATTERN.test(normalizedEmail)) {
+      set({ error: "Enter a valid email address." });
+      return false;
+    }
+
+    set({ loading: true, error: null });
+    try {
+      const res = await authApi.resendVerification({ email: normalizedEmail });
+      set({
+        loading: false,
+        pendingVerificationEmail: normalizedEmail,
+        verificationMessage:
+          res.message ??
+          "Check your email to verify your Samugaa account. The link expires in 1 hour.",
+      });
       return true;
     } catch (err) {
       set({ error: (err as Error).message, loading: false });
@@ -134,7 +205,12 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
       STORAGE_KEYS.USER,
       STORAGE_KEYS.LAST_SYNC,
     ]);
-    set({ user: null, token: null });
+    set({
+      user: null,
+      token: null,
+      pendingVerificationEmail: null,
+      verificationMessage: null,
+    });
   },
 
   clearError: () => set({ error: null }),

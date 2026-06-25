@@ -23,8 +23,20 @@ import dayjs from "dayjs";
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export default function SettingsScreen() {
-  const { user, loading, error, login, register, requestPasswordReset, logout, clearError, loadSession } =
-    useAuthStore();
+  const {
+    user,
+    loading,
+    error,
+    pendingVerificationEmail,
+    verificationMessage,
+    login,
+    register,
+    resendVerification,
+    requestPasswordReset,
+    logout,
+    clearError,
+    loadSession,
+  } = useAuthStore();
 
   const [mode, setMode] = useState<"login" | "register">("login");
   const [email, setEmail] = useState("");
@@ -50,9 +62,33 @@ export default function SettingsScreen() {
     } else {
       success = await login(email, password);
     }
-    if (success) {
+
+    const currentUser = useAuthStore.getState().user;
+    if (success && currentUser) {
       await performSync();
       AsyncStorage.getItem(STORAGE_KEYS.LAST_SYNC).then(setLastSync);
+      return;
+    }
+
+    if (success && mode === "register") {
+      setPassword("");
+      setMode("login");
+      Alert.alert(
+        "Verify Your Email",
+        "Check your inbox for the verification link. It expires in 1 hour, and unverified accounts are deleted after that."
+      );
+    }
+  };
+
+  const handleResendVerification = async () => {
+    clearError();
+    setPasswordResetMessage(null);
+    const success = await resendVerification(email || pendingVerificationEmail || undefined);
+    if (success) {
+      Alert.alert(
+        "Verification Email Sent",
+        "Check your inbox for the new verification link. It expires in 1 hour."
+      );
     }
   };
 
@@ -179,6 +215,28 @@ export default function SettingsScreen() {
 
         {passwordResetMessage && (
           <Text style={s.resetMessage}>{passwordResetMessage}</Text>
+        )}
+
+        {(verificationMessage || pendingVerificationEmail) && (
+          <View style={s.verificationBox}>
+            <Text style={s.verificationTitle}>Verify your email</Text>
+            <Text style={s.verificationText}>
+              {verificationMessage ??
+                "Check your inbox for the verification link before signing in."}
+            </Text>
+            {pendingVerificationEmail && (
+              <Text style={s.verificationEmail}>{pendingVerificationEmail}</Text>
+            )}
+            <TouchableOpacity
+              accessibilityLabel="Resend verification email"
+              accessibilityRole="button"
+              disabled={loading}
+              onPress={handleResendVerification}
+              style={[s.resendBtn, loading && s.authBtnDisabled]}
+            >
+              <Text style={s.resendText}>Resend verification email</Text>
+            </TouchableOpacity>
+          </View>
         )}
 
         {error && <Text style={s.errorText}>{error}</Text>}
@@ -347,6 +405,40 @@ const s = StyleSheet.create({
     lineHeight: 18,
     marginBottom: SPACING.sm,
     textAlign: "center",
+  },
+  verificationBox: {
+    width: "100%",
+    borderRadius: RADIUS.md,
+    borderWidth: 1,
+    borderColor: COLORS.primary,
+    backgroundColor: COLORS.primaryLight,
+    padding: SPACING.md,
+    marginBottom: SPACING.sm,
+    gap: SPACING.xs,
+  },
+  verificationTitle: {
+    color: COLORS.text,
+    fontSize: FONT.md,
+    fontWeight: "800",
+  },
+  verificationText: {
+    color: COLORS.textSecondary,
+    fontSize: FONT.sm,
+    lineHeight: 18,
+  },
+  verificationEmail: {
+    color: COLORS.text,
+    fontSize: FONT.sm,
+    fontWeight: "700",
+  },
+  resendBtn: {
+    alignSelf: "flex-start",
+    paddingVertical: SPACING.xs,
+  },
+  resendText: {
+    color: COLORS.primary,
+    fontSize: FONT.sm,
+    fontWeight: "800",
   },
   authBtn: {
     width: "100%",

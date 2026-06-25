@@ -34,6 +34,22 @@ export interface ApiUser {
   name?: string;
 }
 
+export type AuthSessionResponse = {
+  token: string;
+  user: ApiUser;
+  deviceId: string;
+};
+
+export type RegisterResponse =
+  | AuthSessionResponse
+  | {
+      success: true;
+      requiresVerification: true;
+      message: string;
+      user?: ApiUser;
+      deviceId?: string;
+    };
+
 export interface Note {
   id?: string;
   clientId: string;
@@ -183,7 +199,7 @@ export const authApi = {
     deviceName: string;
     platform: string;
   }) =>
-    apiFetch<{ token: string; user: ApiUser; deviceId: string }>("/api/auth", {
+    apiFetch<RegisterResponse>("/api/auth", {
       method: "POST",
       body: JSON.stringify({ action: "register", ...data }),
     }),
@@ -196,9 +212,15 @@ export const authApi = {
     deviceId?: string;
     pushToken?: string;
   }) =>
-    apiFetch<{ token: string; user: ApiUser; deviceId: string }>("/api/auth", {
+    apiFetch<AuthSessionResponse>("/api/auth", {
       method: "POST",
       body: JSON.stringify({ action: "login", ...data }),
+    }),
+
+  resendVerification: (data: { email: string }) =>
+    apiFetch<{ message?: string }>("/api/auth", {
+      method: "POST",
+      body: JSON.stringify({ action: "resendVerification", ...data }),
     }),
 
   requestPasswordReset: (data: { email: string }) =>
